@@ -2,30 +2,30 @@
 import time
 import uuid
 from datetime import datetime
+from typing import Dict, Any, List, Optional
+
+import structlog
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from typing import Dict, Any
-import structlog
 
-from src.models import (
-    ChatRequest, ChatResponse, MetricsResponse, HealthResponse,
-    Action
-)
+from src.agent.graph import create_agentic_triage_graph, create_triage_graph
 from src.config import get_settings
-from src.logging_config import configure_logging, get_logger
-from src.pii_redactor import get_pii_redactor
-from src.intent_classifier import get_intent_classifier
-from src.risk_scorer import get_risk_scorer
 from src.decision_router import get_decision_router
-from src.retrieval import get_retrieval_pipeline
-from src.generation import get_response_generator
-from src.output_validator import get_output_validator
 from src.escalation import get_escalation_system
-from src.vector_store import get_vector_store
+from src.generation import get_response_generator
+from src.intent_classifier import get_intent_classifier
+from src.logging_config import configure_logging, get_logger
+from src.models import (
+    Action, ChatRequest, ChatResponse, HealthResponse, MetricsResponse
+)
 from src.monitoring.cost_tracker import get_cost_tracker
-from src.agent.graph import create_triage_graph, create_agentic_triage_graph
+from src.output_validator import get_output_validator
+from src.pii_redactor import get_pii_redactor
+from src.retrieval import get_retrieval_pipeline
+from src.risk_scorer import get_risk_scorer
+from src.vector_store import get_vector_store
 
-# Configure logging
+# Configure structured logging
 configure_logging()
 logger = get_logger(__name__)
 
@@ -125,14 +125,13 @@ async def chat(request: ChatRequest) -> ChatResponse:
     log.info("request_received", message_length=len(request.message))
 
     try:
-        # 1. Input validation
         if len(request.message) < 10:
             raise HTTPException(status_code=400, detail="Message too short (minimum 10 characters)")
 
         if len(request.message) > 2000:
             raise HTTPException(status_code=400, detail="Message too long (maximum 2000 characters)")
 
-        # 2. PII redaction
+        # PII Detection & Redaction
         pii_redactor = get_pii_redactor()
         redaction = pii_redactor.redact(request.message)
 
@@ -144,7 +143,7 @@ async def chat(request: ChatRequest) -> ChatResponse:
             redaction_count=redaction.redaction_count
         )
 
-        # 3. High-risk PII check (immediate escalation)
+        # High-risk PII Check
         if redaction.has_high_risk_pii:
             escalation_system = get_escalation_system()
             ticket_id = escalation_system.create_ticket(
@@ -179,7 +178,7 @@ async def chat(request: ChatRequest) -> ChatResponse:
                 }
             )
 
-        # 4. Intent classification
+        # Intent Classification
         classifier = get_intent_classifier()
         classification = classifier.classify(redaction)
 
@@ -191,19 +190,18 @@ async def chat(request: ChatRequest) -> ChatResponse:
             is_forbidden=classification.is_forbidden
         )
 
-        # 5. Risk scoring
+        # Risk Scoring
         risk_scorer = get_risk_scorer()
         risk_score = risk_scorer.calculate_risk(classification, redaction)
-
         log.info("risk_score_calculated", risk_score=risk_score)
 
-        # 6. Decision routing
+        # Decision Routing
         router = get_decision_router()
         decision = router.route(
             classification=classification,
             redaction=redaction,
             risk_score=risk_score,
-            retrieval_score=None  # Will be set if needed
+            retrieval_score=None
         )
 
         log.info(
@@ -212,7 +210,6 @@ async def chat(request: ChatRequest) -> ChatResponse:
             reason=decision.reason
         )
 
-        # 7. Execute action
         if decision.action == Action.ESCALATE:
             # Create escalation ticket
             escalation_system = get_escalation_system()
